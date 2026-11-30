@@ -86,8 +86,23 @@ def execute_tools_parallel(
 ) -> list[dict[str, Any]]:
     """Execute a batch of tool calls, parallelizing READ-ONLY tools.
 
-    Returns tool_result dicts in the same order as tool_calls_list.
+    Returns tool_result dicts in the same order as tool_calls_list, with the
+    per-turn output budget applied (see _constants.MAX_TURN_RESULT_TOKENS).
     """
+    tool_results = _execute_batch(tool_calls_list, dispatch_fn, on_tool_start,
+                                  on_tool_result, max_workers, enabled)
+    from .compact import apply_turn_budget
+    return apply_turn_budget(tool_calls_list, tool_results)
+
+
+def _execute_batch(
+    tool_calls_list: list[dict],
+    dispatch_fn: Callable[[str, dict], str],
+    on_tool_start: Callable[[str, dict], None] | None,
+    on_tool_result: Callable[[str, str], None] | None,
+    max_workers: int,
+    enabled: bool,
+) -> list[dict[str, Any]]:
     if not enabled or len(tool_calls_list) <= 1:
         return _execute_sequential(tool_calls_list, dispatch_fn, on_tool_start, on_tool_result)
 

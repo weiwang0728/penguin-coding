@@ -2,7 +2,7 @@ import threading
 import uuid
 import subprocess
 from contextvars import copy_context
-from ._constants import ALLOWED_BASE_DIR, check_dangerous_command, _truncate_output
+from ._constants import ALLOWED_BASE_DIR, check_dangerous_command, _truncate_output, exit_status_header
 from .observability import bind_context, observation, set_status
 
 class BackgroundManager:
@@ -49,7 +49,8 @@ class BackgroundManager:
             if r.stderr:
                 output += f"\nSTDERR:\n{r.stderr}"
             if r.returncode != 0:
-                output += f"\nExit code: {r.returncode}"
+                # Status first (see exit_status_header)
+                output = exit_status_header(r.returncode) + output
             set_status("completed" if r.returncode == 0 else "error", exit_code=r.returncode)
             output = _truncate_output(output.strip())
             status = "completed"

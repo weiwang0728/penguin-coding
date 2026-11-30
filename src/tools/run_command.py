@@ -1,7 +1,7 @@
 import os
 import subprocess
 
-from .._constants import ALLOWED_BASE_DIR, check_dangerous_command, _truncate_output
+from .._constants import ALLOWED_BASE_DIR, check_dangerous_command, _truncate_output, exit_status_header
 from ..tool_registry import register_tool
 from ..observability import set_status
 from .base import Tool
@@ -65,7 +65,9 @@ class RunCommandTool(Tool):
                 output += f"\nSTDERR:\n{result.stderr}"
             if result.returncode != 0:
                 set_status("error", exit_code=result.returncode)
-                output += f"\nExit code: {result.returncode}"
+                # Status first (see exit_status_header): head+tail truncation
+                # and compaction both read the outcome from line one.
+                output = exit_status_header(result.returncode) + output
             else:
                 set_status("completed", exit_code=0)
             return _truncate_output(output) or "(no output)"

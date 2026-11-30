@@ -311,32 +311,35 @@ def long_history():
     ]
 
 
-def test_compaction_generations_capture_each_summary_and_collapse(recorder):
+def test_compaction_captures_summarize_generation(recorder):
     response = final_message("summary " * 100)
     client = NS(messages=NS(create=Mock(return_value=response), count_tokens=Mock()))
     result = compact.llm_compact_messages(
-        long_history(), client, "test-model", max_tokens=10, allow_collapse=True
+        long_history(), client, "test-model", max_tokens=10
     )
 
     summaries = recorder.named("llm.compact.summarize")
-    collapse = recorder.named("llm.compact.collapse")
-    assert len(summaries) == 3
-    assert [span.metadata["compact_attempt"] for span in summaries] == [1, 2, 3]
-    assert len(collapse) == 1
-    assert all(span.responses == [response] for span in summaries + collapse)
-    assert client.messages.create.call_count == 4
-    assert result[0]["content"].startswith("[Context collapsed")
+    assert len(summaries) == 1
+    assert all(span.responses == [response] for span in summaries)
+    assert client.messages.create.call_count == 1
+    assert result[0]["content"].startswith("Start")
+    assert "[Conversation Summary]" in result[1]["content"]
+    # L3 collapse has been removed entirely
+    assert not recorder.named("llm.compact.collapse")
 
 
-def test_failed_compaction_keeps_history_and_records_failure(recorder):
+def test_failed_summarization_falls_back_mechanically(recorder):
     client = NS(messages=NS(create=Mock(side_effect=RuntimeError("model unavailable"))))
     messages = long_history()
+    # text-only history: the mechanical fallback has nothing to clear,
+    # so the conversation comes back unchanged
     assert compact.llm_compact_messages(
-        messages, client, "test-model", max_tokens=10, allow_collapse=True
+        messages, client, "test-model", max_tokens=10
     ) == messages
     generations = [span for span in recorder.spans if span.name.startswith("llm.compact.")]
-    assert len(generations) == 4
+    assert len(generations) == 1
     assert all(span.status == "error" and span.closed for span in generations)
+    assert len(recorder.named("context.compact.fallback")) == 1
 
 
 def test_count_tokens_is_a_span_without_generation_usage(recorder):
@@ -353,5 +356,6 @@ def test_disabled_reactive_compact_does_not_walk_content(recorder, monkeypatch):
     estimate = Mock(side_effect=AssertionError("disabled telemetry must not walk content"))
     monkeypatch.setattr(compact, "estimate_messages_tokens", estimate)
     messages = long_history()
-    assert len(compact.reactive_compact(messages, keep_recent=3)) == 3
+    # anchor (original task) + the 3 newest messages
+    assert len(compact.reactive_compact(messages, keep_recent=3)) == 4
     estimate.assert_not_called()

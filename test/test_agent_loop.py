@@ -6,6 +6,7 @@ import pytest
 
 import src.agent_loop as agent_loop_module
 from src.compact import (
+    MAX_TOOL_RESULT_TOKENS,
     _compact_oversized_blocks,
     _strip_old_thinking,
     estimate_messages_tokens,
@@ -198,6 +199,21 @@ class TestCompactOversizedBlocks:
         block = result["content"][0]
         assert "Truncated" in block["content"]
         assert len(block["content"]) < 100_000
+
+    def test_cjk_tool_result_bounded_by_token_budget(self):
+        # 回归：旧实现按 `3K tokens * 4 chars` 换算截断，CJK 1.5 tokens/char
+        # 下 12K chars（≈18K tokens）会被当作“3K tokens”放进历史，突破
+        # 自身预算 6 倍。按 token 截断后必须真正落在预算内。
+        msg = {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "测" * 12_000},
+            ],
+        }
+        result = _compact_oversized_blocks(msg)
+        rc = result["content"][0]["content"]
+        assert "Truncated" in rc
+        assert estimate_tokens(rc) <= MAX_TOOL_RESULT_TOKENS
 
     def test_string_content_unchanged(self):
         msg = {"role": "assistant", "content": "just text"}

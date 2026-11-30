@@ -4,33 +4,34 @@ import pytest
 
 from src._constants import (
     ALLOWED_BASE_DIR,
-    MAX_OUTPUT_LENGTH,
-    MAX_READ_SIZE,
-    MAX_TOOL_RESULT_CHARS,
+    MAX_TOOL_OUTPUT_TOKENS,
+    MAX_RESULT_ENTRY_TOKENS,
     check_dangerous_command,
     check_risky_command,
+    estimate_tokens,
     _truncate_output,
     _truncate_for_context,
 )
+from src.compact import MAX_TURN_RESULT_TOKENS, READ_PAGE_TOKENS
 
 
 class TestConstants:
     def test_allowed_base_dir_points_to_workspace(self):
         assert ALLOWED_BASE_DIR.name == "workspace"
 
-    def test_max_output_length(self):
-        assert MAX_OUTPUT_LENGTH == 30_000
+    def test_max_tool_output_tokens(self):
+        assert MAX_TOOL_OUTPUT_TOKENS == 7_500
 
-    def test_max_read_size(self):
-        assert MAX_READ_SIZE == 100 * 1024
+    def test_max_result_entry_tokens(self):
+        assert MAX_RESULT_ENTRY_TOKENS == 60_000
 
-    def test_max_tool_result_chars(self):
-        assert MAX_TOOL_RESULT_CHARS == 110_000
-
-    def test_wrapper_cap_covers_full_read_page(self):
-        # read_file 的整页输出（MAX_READ_SIZE + header/footer）必须能原样
-        # 通过入口层 wrapper，不被 head+tail 截断污染。
-        assert MAX_TOOL_RESULT_CHARS > MAX_READ_SIZE + 1000
+    def test_read_page_fits_turn_budget_and_entry_cap(self):
+        # read_file 自己把页封顶在 READ_PAGE_TOKENS(轮内预算留页眉/续读指针
+        # 余量),所以单页读永远装得进一轮预算、也永远碰不到入口层 cap——
+        # "整页不被中段截断"由构造保证,不再依赖字符数上限
+        assert READ_PAGE_TOKENS == int(MAX_TURN_RESULT_TOKENS * 0.9)
+        assert READ_PAGE_TOKENS + 1_000 < MAX_TURN_RESULT_TOKENS
+        assert READ_PAGE_TOKENS + 1_000 < MAX_RESULT_ENTRY_TOKENS
 
 
 class TestTruncateOutput:
@@ -49,16 +50,44 @@ class TestTruncateOutput:
         assert result.startswith("A")
         assert result.endswith("B")
 
+    def test_cjk_bounded_by_token_budget(self):
+        # 回归：旧实现按 chars 截断（4 chars/token 假设），CJK 按 1.5
+        # tokens/char 实际可达预算的 ~6 倍。按 token 截断后，结果必须
+        # 真正落在预算内，与内容语言无关。
+        text = "测" * 30_000  # ≈ 45K tokens
+        result = _truncate_output(text)
+        assert result != text
+        assert estimate_tokens(result) <= MAX_TOOL_OUTPUT_TOKENS
+
+    def test_ascii_boundary_unchanged_vs_old_char_cap(self):
+        # 纯 ASCII 下新 token 上限与旧 30_000-char 上限行为一致
+        # （整除取整造成 ±3 chars 的边界差，取 31K 避开）
+        assert _truncate_output("x" * 30_000) == "x" * 30_000
+        assert _truncate_output("x" * 31_000) != "x" * 31_000
+
 
 class TestTruncateForContext:
     def test_short_text_unchanged(self):
         assert _truncate_for_context("short") == "short"
 
     def test_long_text_truncated(self):
-        long_text = "y" * 120_000
+        long_text = "y" * 300_000  # ≈ 75K tokens > 60K
         result = _truncate_for_context(long_text)
         assert len(result) < len(long_text)
         assert "truncated" in result.lower()
+
+    def test_cjk_bounded_by_token_budget(self):
+        # 回归：旧实现 110K chars 的 CJK 内容可达 ~165K tokens，完全突破预算
+        text = "测" * 50_000  # ≈ 75K tokens > 60K
+        result = _truncate_for_context(text)
+        assert result != text
+        assert estimate_tokens(result) <= MAX_RESULT_ENTRY_TOKENS
+
+    def test_cjk_full_read_page_passes_unmangled(self):
+        # 最坏情形整页：READ_PAGE_TOKENS 全为 CJK（1.5 tokens/字）
+        # 必须原样通过，不被 head+tail 中段截断污染（edit 依赖完整内容）
+        text = "测" * int(READ_PAGE_TOKENS / 1.5)
+        assert _truncate_for_context(text) == text
 
 
 class TestCheckDangerousCommand:
@@ -130,3 +159,4 @@ class TestCheckRiskyCommand:
     ])
     def test_safe_not_risky(self, cmd):
         assert check_risky_command(cmd) is None
+

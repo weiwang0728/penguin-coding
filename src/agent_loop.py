@@ -31,7 +31,13 @@ from .task_system import (
     task_manager
 )
 from .skill_loader import SKILL_LOADER
-from ._constants import client
+from ._constants import (
+    MAX_API_RETRIES,
+    MAX_RECOVERY_RETRIES,
+    RETRY_BASE_DELAY,
+    client,
+    is_prompt_too_long_error as _is_prompt_too_long_error,
+)
 
 load_dotenv()
 MODEL_ID = os.getenv("MODEL_ID")
@@ -75,8 +81,6 @@ ContentCallback = Callable[[str], None]
 ToolStartCallback = Callable[[str, dict], None]
 ToolResultCallback = Callable[[str, str], None]
 
-MAX_API_RETRIES = 3
-RETRY_BASE_DELAY = 1.0  # seconds
 BUDGET_FINALIZE_RATIO = 0.85  # at >85% budget used, instruct the model to converge
 KEEP_RECENT_TOOLS = 5
 PRESERVE_RESULT_TOOLS = []
@@ -110,7 +114,6 @@ usage_stats = {
 MAX_OUTPUT_TOKENS = 16384
 # 64K default. Some providers cap max_tokens lower (e.g. kimi-k2.7-code: 32768); override via env.
 ESCALATED_MAX_TOKENS = int(os.getenv("ESCALATED_MAX_TOKENS", "65536"))  # 64K — escalation when default output limit is insufficient
-MAX_RECOVERY_RETRIES = 3
 
 
 # Per-invocation state: concurrent and nested agents must not share exit status.
@@ -160,13 +163,6 @@ class _RecoveryState:
         self.recovery_count = 0
         self.has_attempted_reactive_compact = False
 
-
-def _is_prompt_too_long_error(e: anthropic.APIStatusError) -> bool:
-    """Check if the API error is specifically about prompt/context being too long."""
-    if e.status_code != 400:
-        return False
-    msg = (e.message or "").lower()
-    return "too long" in msg
 
 SUBAGENT_SYSTEM_PROMPT = f"""You are a focused coding sub-agent at {ALLOWED_BASE_DIR}. Complete the given task thoroughly.
 When finished, provide a concise summary of:

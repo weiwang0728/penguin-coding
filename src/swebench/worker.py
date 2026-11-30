@@ -62,7 +62,9 @@ def _run_worker(item, output, max_iterations, span):
                            'prefer paths relative to the workspace. When a command may run long, '
                            'wrap it with an explicit timeout (e.g. `timeout 120 ...`) instead of '
                            'letting it hang. Do not repeat a command you already ran with the same '
-                           'arguments — change the approach instead. '
+                           'arguments — change the approach instead. Exception: if a tool result '
+                           'was cleared from context to save space, re-running that tool is '
+                           'expected and is not a repeat. '
                            'When you are done — the fix is implemented and verified — call the '
                            'exit_loop tool as your final action to signal completion. '
                            'Call exit_loop exactly once, after your work is finished.'))

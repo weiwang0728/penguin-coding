@@ -72,12 +72,15 @@ def register_delegate_tool(client) -> None:
 
 
 # Convenience functions — allow direct calls like read_file("path")
-def read_file(path: str, offset: int | None = None, limit: int | None = None) -> str:
+def read_file(path: str, offset: int | None = None, limit: int | None = None,
+              char_offset: int | None = None) -> str:
     kwargs = {"path": path}
     if offset is not None:
         kwargs["offset"] = offset
     if limit is not None:
         kwargs["limit"] = limit
+    if char_offset is not None:
+        kwargs["char_offset"] = char_offset
     return ToolRegistry.create_instance("read_file").execute(**kwargs)
 
 def write_file(path: str, content: str) -> str:

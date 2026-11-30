@@ -1,11 +1,13 @@
 """Unit tests for tools.py"""
 
 import os
+import re
 import tempfile
 
 import pytest
 
-
+from src._constants import estimate_tokens
+from src.compact import READ_PAGE_TOKENS, apply_turn_budget
 from src.tools import (
     ALLOWED_BASE_DIR,
     check_dangerous_command,
@@ -159,6 +161,16 @@ class TestToolDispatcher:
 
 # --- read_file ---
 
+def _body(page: str) -> str:
+    """Content between the page header (and char-range line, if any) and the
+    continuation footer."""
+    head, rest = page.split("\n", 1)
+    assert head.startswith("[Showing lines")
+    if rest.startswith("[chars "):
+        rest = rest.split("\n", 1)[1]
+    return re.sub(r"\n\.\.\. \[(Range continues|File continues).*$", "", rest, flags=re.S)
+
+
 class TestReadFile:
     def test_read_existing_file(self):
         result = read_file("test/sort.py")
@@ -192,7 +204,10 @@ class TestReadFile:
         result = read_file("../../../etc/passwd")
         assert "Error" in result
 
-    def test_read_truncates_large_file(self):
+    def test_long_line_pages_by_char_offset(self):
+        # 单行 200K 字符:行分页够不到行内(旧的字符数截断提示 "use offset/limit"
+        # 是死胡同——limit=1 还是同一行、同一切点)。页按 token 封顶后在字符边界
+        # 切片,续读指针 char_offset 可推进;沿指针读完能精确拼回原文
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".txt", dir=ALLOWED_BASE_DIR, delete=False
         ) as f:
@@ -200,9 +215,85 @@ class TestReadFile:
             tmp = f.name
         try:
             rel = os.path.relpath(tmp, ALLOWED_BASE_DIR)
+            first = read_file(rel)
+            assert "truncated" not in first.lower()
+            assert estimate_tokens(first) < READ_PAGE_TOKENS + 200
+            pieces, page, calls = [_body(first)], first, 1
+            while (m := re.search(r"char_offset=(\d+)\)", page)):
+                page = read_file(rel, char_offset=int(m.group(1)))
+                pieces.append(_body(page))
+                calls += 1
+                assert estimate_tokens(page) < READ_PAGE_TOKENS + 200
+            assert calls >= 2
+            assert "".join(pieces) == "A" * 200_000
+        finally:
+            os.unlink(tmp)
+
+    def test_cjk_long_line_passes_turn_budget(self):
+        # 回归(P1):单行 25,000 汉字 ≈ 37.5K tokens,超过 30K 轮内预算。旧实现即使
+        # read_file(limit=1) 也被预算层扣留,并建议 "limit <= 50"——没有任何行数能成功
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", dir=ALLOWED_BASE_DIR, delete=False, encoding="utf-8"
+        ) as f:
+            f.write("汉" * 25_000 + "\n")
+            tmp = f.name
+        try:
+            rel = os.path.relpath(tmp, ALLOWED_BASE_DIR)
+            first = read_file(rel, limit=1)
+            assert "[chars 0-" in first and "of 25001 in this range]" in first
+            out = apply_turn_budget([{"name": "read_file", "id": "a"}],
+                                    [{"type": "tool_result", "tool_use_id": "a", "content": first}])
+            assert out[0]["content"] == first            # fits the budget: nothing withheld
+            pieces, page = [_body(first)], first
+            while (m := re.search(r"char_offset=(\d+)\)", page)):
+                page = read_file(rel, limit=1, char_offset=int(m.group(1)))
+                pieces.append(_body(page))
+            assert "".join(pieces) == "汉" * 25_000 + "\n"
+        finally:
+            os.unlink(tmp)
+
+    def test_page_cut_prefers_line_boundary(self):
+        # 多行页超限时优先在整行后切,续读指针落在长行开头
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", dir=ALLOWED_BASE_DIR, delete=False
+        ) as f:
+            f.write("short line\n" * 1500 + "L" * 150_000)
+            tmp = f.name
+        try:
+            rel = os.path.relpath(tmp, ALLOWED_BASE_DIR)
+            first = read_file(rel)
+            body = _body(first)
+            assert body.endswith("\n")                   # whole lines only
+            assert "L" * 10 not in body
+            m = re.search(r"char_offset=(\d+)\)", first)
+            assert m and int(m.group(1)) == len("short line\n") * 1500
+        finally:
+            os.unlink(tmp)
+
+    def test_char_offset_past_end(self):
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", dir=ALLOWED_BASE_DIR, delete=False
+        ) as f:
+            f.write("abc\n")
+            tmp = f.name
+        try:
+            rel = os.path.relpath(tmp, ALLOWED_BASE_DIR)
+            result = read_file(rel, char_offset=99)
+            assert "past the end" in result and "nothing to read" in result
+        finally:
+            os.unlink(tmp)
+
+    def test_normal_page_unchanged_without_trailing_newline(self):
+        # 末行无换行符的普通页不得被误判为"部分页"
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", dir=ALLOWED_BASE_DIR, delete=False
+        ) as f:
+            f.write("one\ntwo\nthree")
+            tmp = f.name
+        try:
+            rel = os.path.relpath(tmp, ALLOWED_BASE_DIR)
             result = read_file(rel)
-            assert "truncated" in result.lower()
-            assert len(result) < 200_000
+            assert result == "[Showing lines 1-3 of 3 total]\none\ntwo\nthree"
         finally:
             os.unlink(tmp)
 
@@ -243,7 +334,7 @@ class TestRunCommand:
 
     def test_command_with_stderr(self):
         result = run_command("ls /nonexistent_dir_xyz")
-        assert "Exit code" in result or "No such file" in result
+        assert result.startswith("[exit code")  # status-first contract
 
     def test_dangerous_command_blocked(self):
         result = run_command("rm -rf /")
@@ -379,10 +470,19 @@ class TestTruncation:
         assert _truncate_for_context("short") == "short"
 
     def test_truncate_for_context_long(self):
-        long_text = "y" * 120_000
+        long_text = "y" * 300_000  # ≈ 75K tokens > 60K 入口预算
         result = _truncate_for_context(long_text)
         assert len(result) < len(long_text)
         assert "truncated" in result
+
+    def test_truncate_cjk_bounded_by_token_budget(self):
+        # 回归：按 token 截断后 CJK 内容必须真正落在预算内
+        from src._constants import MAX_RESULT_ENTRY_TOKENS, estimate_tokens
+
+        text = "测" * 50_000  # ≈ 75K tokens > 60K
+        result = _truncate_for_context(text)
+        assert result != text
+        assert estimate_tokens(result) <= MAX_RESULT_ENTRY_TOKENS
 
 
 # --- TaskManager ---

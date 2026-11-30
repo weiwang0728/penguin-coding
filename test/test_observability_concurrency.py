@@ -171,7 +171,7 @@ def test_string_returned_failures_are_not_reported_as_success(recorder, monkeypa
     monkeypatch.setattr(command_module.subprocess, "run", lambda *a, **kw:
                         SimpleNamespace(stdout="", stderr="failed", returncode=7))
     result = dispatcher.dispatch("run_command", {"command": "example"})
-    assert "Exit code: 7" in result
+    assert result.startswith("[exit code 7]")  # status-first contract
     assert recorder.spans[-1].status == "error"
     assert recorder.spans[-1].metadata["exit_code"] == 7
 
@@ -200,7 +200,7 @@ def test_background_execution_outlives_submit_and_keeps_context(recorder, monkey
     assert execute.metadata["background_task_id"] in manager.tasks
     assert execute.status == "error"
     assert execute.metadata["exit_code"] == 4
-    assert execute.values["output"] == "output\nExit code: 4"
+    assert execute.values["output"] == "[exit code 4]\noutput"  # status-first contract
     # Legacy public state continues to mean the subprocess finished.
     assert manager.drain_notifications()[0]["status"] == "completed"
 

@@ -515,7 +515,8 @@ class TeamManager:
                             "content": "<inbox>\n" + "\n".join(msg_lines) + "\n</inbox>"
                         })
 
-                    # Compact if needed (L1+L2 above 70%, L3 collapse above 85%)
+                    # Compact if needed (>85%: clear tool outputs, then
+                    # summarize if still at/above 80%; mechanical fallback on LLM failure)
                     if needs_compaction(estimate_messages_tokens(messages), 0):
                         messages[:] = llm_compact_messages(messages, client, MODEL_ID)
 
@@ -648,7 +649,9 @@ class TeamManager:
                             "content": _truncate_for_context(result),
                         })
 
-                    messages.append({"role": "user", "content": tool_results})
+                    from .compact import apply_turn_budget
+                    messages.append({"role": "user",
+                                     "content": apply_turn_budget(tool_calls_list, tool_results)})
 
         # Hit iteration limit
         self._set_status(name, "idle")
